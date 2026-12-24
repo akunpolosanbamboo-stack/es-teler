@@ -1,0 +1,257 @@
+CRAFTLAND SRC - ANTIBAN FIXES (this copy)
+==========================================
+1) Sealed device fields are no longer randomized per UID.
+   protocol.py device_identity() used to change 57 (device hash),
+   73/74/76/77 (apk/lib paths), 94 (certificate), 107 (vercfg sign),
+   83/93/104... per account. A random certificate / version sign cannot
+   match the GGRE attestation -> guaranteed incoherence and bans.
+   Now only 19 (GAID) and the internal device id vary per account.
+
+2) Profiles rewritten from the verified 2.136.4 generator:
+   - default CLEAN real-device identity (JWT emulator_score 0)
+   - GetLoginData now uses its own GGRE data blob (was wrongly the
+     MajorLogin blob)
+   - MAX capture set still available as OG_V2_*_MAX (server marks it
+     emulator=100; cert/integrity/GGRE are sealed and cannot be edited)
+
+3) Per-account proxy rotation (optional):
+   - protocol.proxy_for(uid): one stable proxy per account from
+     proxies.txt; MIDX_PROXY env overrides for a single proxy.
+   - app.py / main.py / engine.py login paths use it.
+   - proxies.txt is empty by default (like the original). Add your own
+     healthy HTTP proxies to reduce per-IP rate limits.
+
+4) Kept existing protections: banned_uids.json skip, login semaphore,
+   like spam OFF, match lifetime 320s, rejoin delay, ping/idle jitter,
+   movement loop.
+
+LIVE TEST (23:49, map code #FREEFIRE83311...Q554, 5 fresh IND ids):
+   - room_code parsed, MATCH-START built
+   - 4/5 bots JOINED the Craftland room (cmd176 received)
+   - one session ran 32s: rx=159 ping=32 ack=158, match finished
+   - no ban response during the test
+   - later logins failed only because the single shared proxy started
+     returning 429; per-account rotation support was added after that.
+
+accounts.json still contains old LOW-HONOUR (89) ids - likely already
+flagged by Garena. Use freshly generated guest accounts for Craftland.
+
+
+5) UDP AUTH IDENTITY ALIGNED (protocol.py / constants_antiban.py)
+   auth448 used to send CLIENT_VERSION 1.132.21, device id
+   2019121229+offset, a random LAN IP and sha256(uid) as device hash -
+   all different from the HTTP login session. Now it sends the same
+   client version (2.136.4), build number (profile f83), device hash
+   (profile f57) and the same deterministic region client IP as login.
+
+6) CURRENT SERVER STATE (2026-12-19 late)
+   MajorLogin now answers HTTP 500 for every tested proxy/account
+   (including accounts that worked earlier) - a server-side
+   attestation/session block, not a local bug. OAuth token:grant still
+   works. This is the same class of block that shows "Account banned -
+   Reason: Cheat" in game and cannot be bypassed by field edits.
+
+LIVE TEST 2026-12-20 (5 fresh guest ids, map code
+#FREEFIRE83311DED24DD780D05E66217F10E3627Q554):
+   - 10 live proxies rotated, one per account (proxies.txt)
+   - 5/5 JOINED the Craftland room (cmd176 received)
+   - sessions ran 26-35 s: rx=162-278, ping=27-35, ack matched
+   - ~10 min poll after the map (4 rounds):
+       OAuth = OK for all 5 (not banned)
+       MajorLogin = HTTP 500, no ban marker
+     (the 500 is the server/session block, not a ban)
+   - long-term ban immunity cannot be guaranteed from outside.
+
+7) MAJORLOGIN 500 / SHORT-200 = TRANSIENT (not a ban)
+   Same account, both clean and fresh MAX profiles -> HTTP 500, later
+   HTTP 200 with a 101-byte opaque body. A fresh account logs in 200 at
+   the same time. => server/session block after a match, NOT a profile bug.
+   protocol._major_login() now raises "MajorLogin TRANSIENT ..." for
+   HTTP 500 or a short 200 body; app.py/engine.py print
+   MAJOR_LOGIN_TRANSIENT instead of MAJOR_LOGIN_FAILED, so ui_server.py
+   no longer blacklists/deletes the id after 3 failures.
+   Live check: fresh account login OK (19493437028);
+   session-held id -> TRANSIENT.
+
+8) 2026-12-20 SECOND PASS - HTTP/UDP CAPTURE PARITY
+   protocol.py:
+   - MajorLogin/GetLoginData bodies now match the reference generator
+     field-for-field (offline parity test: clean + MAX, IND/BR/BD/US/ME/SG;
+     only timestamp field 3 differs). Base = selected static profile,
+     f108 = login/data GGRE, then ONLY fields 3/19/20/21/22/26/29 change;
+     non-IND also sets f76=2. No extra fields are added.
+   - _serialize() emits fields in ascending field-number order (real client
+     wire order), not dict insertion order.
+   - Region routing = loginbp.ppmainecoonghj.com for the server host;
+     client.ind / client.us / clientbp.ppmainecoonghj.com by region group.
+     BR logs in as SAC (client.us), full lang map + city map from reference.
+   - MajorLogin headers: UnityPlayer/2022.3.47f1 UA, Authorization "Bearer"
+     (no token), X-GA-SV, X-Unity-Version, X-GA, ReleaseVersion, and
+     X-Forwarded-For/X-Real-IP/Client-IP pinned to the region IP.
+   - GetLoginData headers: JWT bearer, Host, X-EP-Counter 1, same UA/IP.
+   - GetLoginData uses its own builder (f85=3, f90/91 city/state, f99=0,
+     f108=data GGRE) and checks account id from the response.
+   - grant(): MSDK UA 2.136.4 template + X-GA-SV; IP headers only on a
+     direct connection (proxy exit + pinned region IP was observed to
+     return 400 BR_IP_FORBIDDEN_REGISTER).
+   - constants.py defaults refreshed (mask 02134, ping base 512216,
+     msg keys 0x64-0x6d, Unity 2022.3.47f1, clean build 2019121492).
+
+   UDP (capture flow 54977, key 567b...cdd7, mask 02134):
+   - HELLO body 48B and its first 16 ciphertext bytes match exactly.
+   - ACK bodies match capture ACK(1) and ACK(4) exactly.
+   - AUTH-3043 #1 body 32B + first 16 ciphertext bytes match exactly;
+     #2 now carries the capture's 3-byte extra field (02 00 00).
+   - PING bodies match capture ticks 516994/519206/521422 exactly;
+     tick = 512216 + 2*elapsed_ms, first ping ~2.389s after UDP start,
+     then every ~1.107s.
+   - idle / fake-movement loops removed (capture sends none).
+   - TCP heartbeat no longer exits after its first interval.
+   - 1d14 build id now comes from the selected profile (was hardcoded
+     2019121269) in app.py/engine.py/main.py.
+   - AUTH-448 now receives the login UID + region; ping tick sign fixed.
+
+   STILL UNKNOWN (honest limits):
+   - AUTH-448 body is 184B vs capture 160B and its second varint differs;
+     only the first 16 plaintext bytes are recoverable from the JSONL
+     capture. It joins live, so it was not blind-trimmed.
+   - 447 (JOIN_MATCH_PREPARE, 520B) is not implemented: only a 9-byte
+     plaintext prefix is visible; a fabricated body could break the join.
+   - AUTH-3043 tail beyond the first 6 visible content bytes is zero-filled;
+     body length/padding/first block match, tail values are unknown.
+   - MATCH-START templates still carry the capture's old embedded client
+     version. Patching it requires updating every enclosing protobuf length
+     prefix; a blind replace corrupts the packet, so it was left as-is.
+   - MajorLogin is intermittently HTTP 500 (the same 65B opaque body for
+     old and new bodies/headers, so it is server/session-side). In a fresh
+     window the 15B 3043 tail + 448 path joined live (see section 9).
+   - No guarantee against Garena's server-side anti-cheat.
+
+9) LIVE RE-TEST 2026-12-20 (fresh generated IND accounts, clean identity)
+   - 4 fresh guest accounts generated + verified; JWT claims:
+     is_emulator=False, emulator_score=0, client_version 1.135.2,
+     code 2019121492, signature_md5 7428b25... (clean profile).
+   - Craftland map #FREEFIRE83311DED24DD780D05E66217F10E3627Q554:
+     3 separate runs JOINED (cmd176 received), pings/ACKs flowing:
+       62s: rx=66  ping=54  ack=65
+       112s: rx=158 ping=100 ack=157   (before the silence fix)
+       249s: rx=166 ping=223 ack=165   (after the fix, full 240s lifetime)
+   - No "Account banned - Reason: Cheat" marker in any run.
+   - After a session ends, MajorLogin returns HTTP 500 for a while for
+     that account (same 65B opaque body for every body/header variant
+     tested). That is the known server/session block, not a ban; it is
+     why the session now stays the full configured lifetime (silence
+     cutoff 90s -> 300s) instead of rejoining and re-logging every ~2 min.
+   - Honest limit: a short live test cannot prove long-term ban immunity.
+
+   - 5-account parallel round (320s lifetime, 2026-12-20 18:42-18:49):
+     5/5 JOINED, session lengths 302/321/322/322/322s, ping 270-288,
+     no ban marker. After the round all 5 hit the same MajorLogin 500
+     transient block (a re-login probe still returned 500), so further
+     rounds have to wait for that block to clear.
+
+10) LATEST HAR CAPTURE DECODED (HTTPToolkit 2026-12-21, 577 entries)
+   AES key 4>!?DMF*4U+:T$.4 / IV tru1*eN!tIC.b}j~ se request bodies decode kiye:
+   - Real client HTTP UA = UnityPlayer/2018.4.12f1 and
+     X-Unity-Version = 2018.4.12f1 (2022.3.47f1 nahi).
+   - MajorLogin/GetLoginData/MajorRegister par X-Forwarded-For /
+     X-Real-IP / Client-IP headers NAHI hote.
+   - GetLoginData par X-EP-Counter nahi hota; Host MajorLogin response
+     field 10 se aata hai (capture: clientbp.freefireind.in).
+   - /Ping login ke baad call hota hai: body = AES(empty) with the
+     REGISTER key (capture ciphertext 8e8f8d11... exact match).
+   - MajorLogin response = 64-byte prefix + plaintext proto; field 10 =
+     client base URL, field 8 = JWT.
+   - HAR identity khud 2.136.5 MAX (Samsung SM-A546E) hai aur JWT
+     emulator_score=100 / is_emulator=true deta hai - is liye uski device
+     identity adopt NAHI ki gayi, sirf protocol/header facts use hue.
+   - Live test fresh account MIDxGlory_HF (2026-12-21): MajorLogin OK
+     (no 500), Craftland JOINED, 61s session (rx=180 ping=54 ack=179),
+     no ban marker. Session ke baad rejoin par MajorLogin short 200
+     (session-active) aata hai (section 11 mein root cause fix).
+
+11) MAJORLOGIN 500 ROOT CAUSE FIXED (2026-12-21)
+   - HAR MajorLogin request body REGISTER key (4>!?DMF*4U+:T$.4 /
+     tru1*eN!tIC.b}j~) se decrypt hota hai. Hamare BODY_KEYS[0] mein legacy
+     key (&l87h*.../Jh7%...) pehle thi, is liye MajorLogin 500 deta tha.
+   - BODY_KEYS ab REGISTER key first hai; /Ping bhi wahi key use karta hai.
+   - Same blocked account par test: REGISTER key -> HTTP 200, legacy key
+     -> HTTP 500. Fresh account REGISTER key se full 200 + JWT
+     (emu=False, score=0, base clientbp.freefireind.in).
+   - Fresh account MIDxGlory_BB: Craftland JOINED, 62s session
+     (rx=175 ping=54 ack=174), no ban. Session ke baad MajorLogin ab
+     500 nahi, short 200 (session-active) deta hai.
+
+12) POST-ROUND PROFILE CHECK - BAN CONFIRMED (2026-12-21)
+   - 5 fresh accounts ne pura 320s Craftland round khela (5/5 JOINED,
+     322-329s, ping 288-295, 0 HTTP 500).
+   - Saved JWT claims abhi bhi clean hain (is_emulator=False, score=0),
+     lekin unhi JWTs se GetLoginData 5/5 par HTTP 200 body deta hai:
+     8a031f080110c4f02418d3c7a3d906221150726f74656374696f6e20427970617373
+     = "Protection Bypass" -> accounts match ke baad BAN ho gaye.
+   - Matlab MajorLogin 500 ka key bug fix hua, par anti-cheat ban NAHI:
+     ye server-side behavioural detection hai, field/header mismatch nahi.
+
+13) NEW PCAP FULL-BODY DECODE (capturecraftland.pcap)
+   - UDP key b38a4d89d3f083ca56f9d88078d122ac (TCP MATCH-START f5.3),
+     mask 34210.
+   - AUTH-3043 = seq + varint(acc) + varint(match_id) exactly -> code fixed
+     (extra zero tail removed).
+   - AUTH-448 capture 184B; tail contains an unknown 9-byte session token
+     and no dev_hash. Prefix (acc/match/0135/match/fixed) verified; the
+     unknown token cannot be derived, so our 448 tail stays as-is (it joins).
+   - AUTH-447 full 506B plaintext: 00 80 01 + 128-hex + opaque per-session
+     blob.
+   - cmd1364 body (776B) does NOT decrypt with the session key (different
+     crypto), so it cannot be rebuilt.
+
+
+
+
+
+
+
+
+14) FRESH CRAFTLAND CAPTURE (2026-12-21) - UDP/TCP PARITY
+   Captures: CAPTURE.pcapng + CRAFTLAND.pcapng (Craftland match, IND).
+   Ye section 8 ke kuch purane values ko supersede karta hai.
+   - UDP profile: key 18e2...a7bf, mask 02431 (field42), non-reliable 0431.
+   - HELLO content 33B = 10000000 + "<uid>_<suffix>" 16B + 9 zero + b5010005;
+     server echo mk 0x5f. Purana 13-zero HELLO galat tha.
+   - AUTH-3043 x2: seq + varint(acc) + varint(match_id), ab koi 3-byte
+     extra (02 00 00) NAHI; msg keys 0x5a/0x5d, orders 0/1.
+   - AUTH-447 ab 448 se pehle bhejta hai (orders 2/3, mk 0x61/0x5c):
+     506B content = 008001 + 64-char hex + 439B opaque session blob.
+     Dono captured verbatim (AUTH447_HASH_HEX/BLOB_HEX); public derivation
+     nahi hai, ye session-specific hain.
+   - AUTH-448 fresh 169B layout par fix: 10 zero + 01 + 5 zero + 01 +
+     4 zero + 01 + 0c00 + 8B token + 110200 + IP. Trailing dev_hash
+     hata diya (purana 205B). Token override: MIDX_AUTH448_TOKEN ya
+     pkt_auth448(token=...). Default live-validated a0c5... token hai;
+     fresh capture me 9cc2... tha (session-bound, derivable nahi).
+   - PING: pehla +736.78ms, interval median 1016.7ms (mean 1020.8),
+     tick = 636748 + 2*elapsed_ms (32-bit). Purane 2.389s/1.107s/512216
+     replace (PING_FIRST_DELAY/PING_INTERVAL/PING_TICK_BASE).
+   - Non-reliable headers me flags 0x10/0x14 + mask 0431; decode_header
+     ab flags <= 0x1F leta hai (pehle <= 7). ACK/PING builders byte-exact
+     hain.
+   - TCP: dono side bare 0214 har ~8s (AES 0e14 har 1s nahi).
+     tcp_heartbeat = bare 0214, TCP_HEARTBEAT=8s, chhota jitter, pehla
+     ~8s AUTH ke baad.
+   - TCP AUTH headers: 39698 = 26B (first byte variable: fresh 0x91
+     CRAFTLAND / 0x7a CAPTURE), 39800 = alag host 202.181.79.68 with 18B
+     short header (0x8b/0x6d, no 4B reserved + kts+1). tcp_auth_header()
+     dono support karta hai; default first byte live-known-good 0x81.
+   - 39800 par 1214 x2, 1e14, phir 0214 aata hai; hamara client abhi bhi
+     login response wala single MATCH server use karta hai (39800 host us
+     response me nahi hota).
+   NOT RECOVERABLE (honest):
+   - HTTP(S) bodies TLS ke andar (ECDHE; no SSLKEYLOGFILE): login headers/
+     bodies aur login-derived AES key/iv pcapng se nahi nikale ja sakte.
+   - TCP payloads 2814/0314/1214/1e14 us hidden key se AES-encrypted hain.
+     Sirf framing/order/timing match kiya; koi payload fabricate nahi kiya.
+   - 447 blob, 447 hex, 448 token session/server-derived opaque values hain.
+   - Fresh 448 client IP 103.16.33.78 = UDP server IP (likely NAT egress),
+     is liye coherence ke liye region-pinned deterministic IP rakha.
+   offline_capture_check.py ab legacy + fresh dono vectors check karta hai
+   (90/90 checks).
