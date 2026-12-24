@@ -1,0 +1,6 @@
+# One proxy per 25 accounts recommended
+# Format: http://user:pass@ip:port  OR  socks5://ip:port
+# Leave empty if single IP for <25 bots
+# Example:
+# http://admin:password@192.0.2.1:3128
+# socks5://192.0.2.2:1080
